@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>GOOG RSU Sell Calculator</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style type="text/tailwindcss">
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  .num { font-variant-numeric: tabular-nums; }
+  input[type="number"], input[type="date"], input[type="text"], select { @apply px-2 py-1 border border-gray-300 rounded text-sm; }
+  input[type="number"]:focus, input[type="date"]:focus, input[type="text"]:focus, select:focus { outline: 2px solid #3b82f6; outline-offset: -1px; }
+  .card { @apply bg-white rounded-lg shadow-sm border border-gray-200 p-5; }
+  .lbl { @apply block text-xs font-medium text-gray-600 mb-1; }
+  .stat-label { @apply text-xs uppercase tracking-wide text-gray-500; }
+  .stat-value { @apply text-2xl font-semibold num; }
+  table.lots td, table.lots th { @apply px-2 py-1 text-sm; }
+  table.lots input { @apply w-full; }
+  .badge-lt { @apply inline-block px-1.5 py-0.5 text-[10px] font-semibold rounded bg-green-100 text-green-800; }
+  .badge-st { @apply inline-block px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-100 text-amber-800; }
+</style>
+</head>
+<body class="bg-gray-50 text-gray-900">
+<div class="max-w-7xl mx-auto p-4 lg:p-8 space-y-6">
+
+  <header class="flex items-baseline justify-between flex-wrap gap-2">
+    <div>
+      <h1 class="text-2xl font-bold">GOOG RSU Sell Calculator</h1>
+      <p class="text-sm text-gray-600">Pick lots or date ranges, sweep sell prices, see what tax you'd actually pay.</p>
+    </div>
+    <div class="flex gap-2">
+      <button id="btn-demo" class="text-sm px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-50">Load demo data</button>
+      <button id="btn-clear" class="text-sm px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-50">Clear all</button>
+    </div>
+  </header>
+
+  <!-- INCOME & FILING -->
+  <section class="card">
+    <h2 class="text-lg font-semibold mb-3">Income &amp; filing</h2>
+    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div>
+        <label class="lbl">Filing status</label>
+        <select id="filing-status" class="w-full">
+          <option value="mfj">Married filing jointly</option>
+          <option value="single">Single</option>
+        </select>
+      </div>
+      <div>
+        <label class="lbl">W-2 wages ($)</label>
+        <input id="wages" type="number" min="0" step="1000" class="w-full" />
+      </div>
+      <div>
+        <label class="lbl">Other ord. income ($)</label>
+        <input id="other-income" type="number" min="0" step="100" class="w-full" />
+      </div>
+      <div>
+        <label class="lbl">Std deduction ($)</label>
+        <input id="std-deduction" type="number" min="0" step="100" class="w-full" />
+      </div>
+      <div>
+        <label class="lbl">State marginal rate (%)</label>
+        <input id="state-rate" type="number" min="0" max="20" step="0.1" class="w-full" />
+      </div>
+      <div>
+        <label class="lbl">Tax year reference</label>
+        <select id="tax-year" class="w-full">
+          <option value="2025">2025 brackets</option>
+        </select>
+      </div>
+    </div>
+    <p class="text-xs text-gray-500 mt-3">Brackets are full 2025 federal. NIIT (3.8%) applied to investment income above the MAGI threshold. State is a flat marginal rate against gross taxable income — adjust if your state treats LTCG differently or has its own std deduction.</p>
+  </section>
+
+  <!-- LOTS -->
+  <section class="card">
+    <div class="flex items-baseline justify-between mb-3 flex-wrap gap-2">
+      <h2 class="text-lg font-semibold">Lots</h2>
+      <div class="text-sm text-gray-600">
+        <span id="lots-summary"></span>
+      </div>
+    </div>
+
+    <div class="overflow-x-auto">
+      <table class="lots w-full">
+        <thead class="bg-gray-50 text-xs uppercase text-gray-600">
+          <tr>
+            <th class="text-left">Vest date</th>
+            <th class="text-right">Shares</th>
+            <th class="text-right">Cost basis / sh</th>
+            <th class="text-right">Total cost</th>
+            <th class="text-right">Current val</th>
+            <th class="text-right">Gain</th>
+            <th class="text-center">Term</th>
+            <th class="text-right">Sell shares</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="lots-tbody"></tbody>
+        <tfoot class="border-t-2 border-gray-300 font-semibold bg-gray-50">
+          <tr>
+            <td class="text-right">Totals</td>
+            <td class="text-right num" id="tot-shares"></td>
+            <td></td>
+            <td class="text-right num" id="tot-cost"></td>
+            <td class="text-right num" id="tot-val"></td>
+            <td class="text-right num" id="tot-gain"></td>
+            <td></td>
+            <td class="text-right num" id="tot-sell-shares"></td>
+            <td></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+
+    <div class="mt-4 flex flex-wrap gap-2">
+      <button id="btn-add-lot" class="text-sm px-3 py-1.5 rounded bg-blue-600 text-white hover:bg-blue-700">+ Add lot</button>
+      <button id="btn-toggle-csv" class="text-sm px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-50">Paste CSV</button>
+    </div>
+
+    <div id="csv-panel" class="mt-3 hidden">
+      <p class="text-xs text-gray-600 mb-1">
+        Paste CSV/TSV from your broker. Quoted fields with embedded commas are OK.
+        For 3-column input: <code>date, shares, cost basis</code>.
+        For wider formats (E*Trade, Schwab, Fidelity, Morgan Stanley) a column picker appears below.
+        Date formats: YYYY-MM-DD, MM/DD/YYYY, DD-MMM-YYYY (e.g. 25-Apr-2026).
+      </p>
+      <textarea id="csv-input" rows="6" class="w-full font-mono text-xs px-2 py-1 border border-gray-300 rounded" placeholder="2023-01-25, 5.234, 89.45&#10;or paste a full E*Trade Release Confirmation row"></textarea>
+      <div class="mt-2 flex gap-2">
+        <button id="btn-parse-csv" class="text-sm px-3 py-1.5 rounded bg-blue-600 text-white hover:bg-blue-700">Parse &amp; add</button>
+        <button id="btn-parse-csv-replace" class="text-sm px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-50">Replace all</button>
+        <span id="csv-status" class="text-sm self-center"></span>
+      </div>
+
+      <div id="csv-mapping" class="mt-3 hidden border border-blue-200 rounded p-3 bg-blue-50/50">
+        <p class="text-xs text-gray-700 mb-2">Multi-column CSV detected. Confirm which columns to use (auto-detected guess shown):</p>
+        <div class="overflow-x-auto mb-3 border border-gray-200 rounded bg-white">
+          <table class="text-xs">
+            <thead class="bg-gray-50"><tr id="csv-preview-head"></tr></thead>
+            <tbody id="csv-preview-body"></tbody>
+          </table>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+          <div><label class="lbl">Vest date column</label><select id="map-date" class="w-full"></select></div>
+          <div><label class="lbl">Shares column</label><select id="map-shares" class="w-full"></select></div>
+          <div><label class="lbl">Cost basis / share column</label><select id="map-basis" class="w-full"></select></div>
+        </div>
+        <div class="mt-3 flex gap-2 flex-wrap">
+          <button id="btn-confirm-mapping" class="text-sm px-3 py-1.5 rounded bg-blue-600 text-white hover:bg-blue-700">Add with this mapping</button>
+          <button id="btn-confirm-mapping-replace" class="text-sm px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-50">Replace all with this mapping</button>
+          <button id="btn-cancel-mapping" class="text-sm px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-50">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SELL CONFIG -->
+  <section class="card">
+    <h2 class="text-lg font-semibold mb-3">Sell parameters</h2>
+    <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3 items-end">
+      <div>
+        <label class="lbl">Sell date</label>
+        <input id="sell-date" type="date" class="w-full" />
+      </div>
+      <div>
+        <label class="lbl">Sell price ($/share)</label>
+        <input id="sell-price" type="number" min="0" step="0.01" class="w-full" />
+      </div>
+      <div>
+        <label class="lbl">Strategy</label>
+        <select id="strategy" class="w-full">
+          <option value="manual">Manual (per row)</option>
+          <option value="fifo">FIFO (oldest first)</option>
+          <option value="lifo">LIFO (newest first)</option>
+          <option value="hifo">HIFO (highest basis first)</option>
+          <option value="lofo">LOFO (lowest basis first)</option>
+          <option value="lt-only">Long-term lots only (FIFO within)</option>
+          <option value="date-range">Date range</option>
+        </select>
+      </div>
+      <div>
+        <label class="lbl">Target shares to sell</label>
+        <input id="target-shares" type="number" min="0" step="0.001" class="w-full" />
+      </div>
+      <div class="flex gap-2">
+        <button id="btn-apply" class="text-sm px-3 py-1.5 rounded bg-blue-600 text-white hover:bg-blue-700">Apply strategy</button>
+        <button id="btn-sell-all" class="text-sm px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-50">Sell all</button>
+        <button id="btn-sell-none" class="text-sm px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-50">Sell none</button>
+      </div>
+      <div id="date-range-row" class="hidden col-span-2 md:col-span-4 lg:col-span-5 grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div>
+          <label class="lbl">Range from (vest date ≥)</label>
+          <input id="range-from" type="date" class="w-full" />
+        </div>
+        <div>
+          <label class="lbl">Range to (vest date ≤)</label>
+          <input id="range-to" type="date" class="w-full" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- RESULTS -->
+  <section class="grid grid-cols-1 lg:grid-cols-4 gap-4">
+    <div class="card">
+      <div class="stat-label">Gross proceeds</div>
+      <div class="stat-value" id="r-proceeds">$0</div>
+      <div class="text-xs text-gray-500 mt-1" id="r-proceeds-sub"></div>
+    </div>
+    <div class="card">
+      <div class="stat-label">Tax on this sale</div>
+      <div class="stat-value text-rose-700" id="r-tax">$0</div>
+      <div class="text-xs text-gray-500 mt-1" id="r-tax-sub"></div>
+    </div>
+    <div class="card">
+      <div class="stat-label">After-tax proceeds</div>
+      <div class="stat-value text-emerald-700" id="r-aftertax">$0</div>
+      <div class="text-xs text-gray-500 mt-1" id="r-aftertax-sub"></div>
+    </div>
+    <div class="card">
+      <div class="stat-label">Effective rate on gain</div>
+      <div class="stat-value" id="r-effrate">0%</div>
+      <div class="text-xs text-gray-500 mt-1" id="r-effrate-sub"></div>
+    </div>
+  </section>
+
+  <!-- TAX BREAKDOWN -->
+  <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="card">
+      <h3 class="text-base font-semibold mb-3">Tax breakdown</h3>
+      <table class="w-full text-sm">
+        <tbody>
+          <tr><td class="text-gray-600">Short-term gain</td><td class="text-right num" id="b-stgain">$0</td></tr>
+          <tr><td class="text-gray-600">Long-term gain</td><td class="text-right num" id="b-ltgain">$0</td></tr>
+          <tr class="border-t border-gray-200"><td class="text-gray-600 pt-2">Fed ordinary tax (Δ from no-sale)</td><td class="text-right num pt-2" id="b-fedord">$0</td></tr>
+          <tr><td class="text-gray-600">Fed LTCG tax</td><td class="text-right num" id="b-fedltcg">$0</td></tr>
+          <tr><td class="text-gray-600">NIIT (3.8%)</td><td class="text-right num" id="b-niit">$0</td></tr>
+          <tr><td class="text-gray-600">State tax (Δ from no-sale)</td><td class="text-right num" id="b-state">$0</td></tr>
+          <tr class="border-t border-gray-200 font-semibold"><td class="pt-2">Total tax attributable to sale</td><td class="text-right num pt-2" id="b-total">$0</td></tr>
+          <tr><td class="text-gray-600">Marginal rate at top dollar of sale</td><td class="text-right num" id="b-marginal">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h3 class="text-base font-semibold mb-3">Capital-loss handling</h3>
+      <div class="text-sm space-y-1" id="loss-notes">
+        <p class="text-gray-500">No losses in this selection.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- CHART -->
+  <section class="card">
+    <div class="flex items-baseline justify-between mb-3 flex-wrap gap-2">
+      <h3 class="text-base font-semibold">Sensitivity: sweep sell price</h3>
+      <div class="flex gap-2 items-center text-sm">
+        <label>± range:</label>
+        <select id="sweep-range" class="text-sm">
+          <option value="0.2">±20%</option>
+          <option value="0.4" selected>±40%</option>
+          <option value="0.6">±60%</option>
+          <option value="1.0">±100%</option>
+        </select>
+      </div>
+    </div>
+    <div class="relative" style="height:320px;">
+      <canvas id="sweep-chart"></canvas>
+    </div>
+    <p class="text-xs text-gray-500 mt-2">Holds your lot selection constant; varies only sell price. Crossover between bands shows where LTCG bracket / NIIT thresholds kick in.</p>
+  </section>
+
+  <footer class="text-xs text-gray-500 pt-4 pb-8">
+    Not tax advice. Brackets reflect 2025; verify against current IRS/state numbers before acting. Assumes RSU cost basis = FMV at vest (standard for vested GSUs).
+  </footer>
+</div>
+
+<script>
+// ---------------- State ----------------
+const STORAGE_KEY = "stockseller.state.v1";
+const state = {
+  filingStatus: "mfj",
+  wages: 250000,
+  otherIncome: 0,
+  stdDeduction: 30000,
+  stateRate: 0,
+  sellDate: new Date().toISOString().slice(0,10),
+  sellPrice: 180,
+  strategy: "manual",
+  targetShares: 0,
+  rangeFrom: "",
+  rangeTo: "",
+  sweepRange: 0.4,
+  lots: [], // {id, vestDate, shares, costBasis, sellShares}
+};
+
+function save() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+function load() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    Object.assign(state, parsed);
+    return true;
+  } catch { return false; }
+}
+
+// ---------------- Tax math ----------------
+const BRACKETS = {
+  ordinary: {
+    mfj: [[23850,0.10],[96950,0.12],[206700,0.22],[394600,0.24],[501050,0.32],[751600,0.35],[Infinity,0.37]],
+    single: [[11925,0.10],[48475,0.12],[103350,0.22],[197300,0.24],[250525,0.32],[626350,0.35],[Infinity,0.37]],
+  },
+  ltcg: {
+    mfj: [[96700,0.00],[600050,0.15],[Infinity,0.20]],
+    single: [[48350,0.00],[533400,0.15],[Infinity,0.20]],
+  },
+  niitThreshold: { mfj: 250000, single: 200000 },
+};
+
+function bracketTax(income, brackets) {
+  if (income <= 0) return 0;
+  let tax = 0, prev = 0;
+  for (const [limit, rate] of brackets) {
+    if (income <= limit) return tax + (income - prev) * rate;
+    tax += (limit - prev) * rate;
+    prev = limit;
+  }
+  return tax;
+}
+
+function ltcgTaxStacked(taxableOrdinary, ltcgAmount, brackets) {
+  if (ltcgAmount <= 0) return 0;
+  const stackBottom = Math.max(0, taxableOrdinary);
+  const stackTop = stackBottom + ltcgAmount;
+  let tax = 0, prev = 0;
+  for (const [limit, rate] of brackets) {
+    if (stackBottom >= limit) { prev = limit; continue; }
+    const inBand = Math.min(stackTop, limit) - Math.max(stackBottom, prev);
+    if (inBand > 0) tax += inBand * rate;
+    if (stackTop <= limit) return tax;
+    prev = limit;
+  }
+  return tax;
+}
+
+function isLongTerm(vestDateStr, sellDateStr) {
+  const vd = new Date(vestDateStr), sd = new Date(sellDateStr);
+  // IRS: holding period begins day after acquisition. Long-term if held > 1 year (more than one year).
+  const oneYearAfter = new Date(vd);
+  oneYearAfter.setFullYear(oneYearAfter.getFullYear() + 1);
+  // > 1 year: sell date must be strictly after the one-year anniversary
+  return sd > oneYearAfter;
+}
+
+function compute(sellPriceOverride) {
+  const sellPrice = sellPriceOverride !== undefined ? sellPriceOverride : state.sellPrice;
+  const filing = state.filingStatus;
+  const wages = +state.wages || 0;
+  const other = +state.otherIncome || 0;
+  const stdDed = +state.stdDeduction || 0;
+  const stateRate = (+state.stateRate || 0) / 100;
+
+  let stGains = 0, ltGains = 0, proceeds = 0;
+  const perLot = [];
+  for (const lot of state.lots) {
+    const sell = +lot.sellShares || 0;
+    if (sell <= 0) continue;
+    const sharesAvail = Math.min(sell, +lot.shares || 0);
+    const lotProceeds = sharesAvail * sellPrice;
+    const lotCost = sharesAvail * (+lot.costBasis || 0);
+    const gain = lotProceeds - lotCost;
+    const lt = isLongTerm(lot.vestDate, state.sellDate);
+    if (lt) ltGains += gain; else stGains += gain;
+    proceeds += lotProceeds;
+    perLot.push({ lot, sharesSold: sharesAvail, lotProceeds, lotCost, gain, lt });
+  }
+
+  // Apply offsetting rules
+  let taxableST = 0, taxableLT = 0, capLossDed = 0;
+  const total = stGains + ltGains;
+  if (total >= 0) {
+    if (stGains >= 0 && ltGains >= 0) { taxableST = stGains; taxableLT = ltGains; }
+    else if (stGains < 0) { taxableST = 0; taxableLT = total; }
+    else { taxableST = total; taxableLT = 0; }
+  } else {
+    capLossDed = Math.min(3000, -total);
+    taxableST = 0; taxableLT = 0;
+  }
+
+  // Baseline (no sale) tax
+  const ordBaselineTaxable = Math.max(0, wages + other - stdDed);
+  const fedOrdBaseline = bracketTax(ordBaselineTaxable, BRACKETS.ordinary[filing]);
+  const stateBaseline = (wages + other) * stateRate;
+
+  // With sale
+  const ordWithSaleTaxable = Math.max(0, wages + other + taxableST - capLossDed - stdDed);
+  const fedOrdWith = bracketTax(ordWithSaleTaxable, BRACKETS.ordinary[filing]);
+  const fedLTCG = ltcgTaxStacked(ordWithSaleTaxable, taxableLT, BRACKETS.ltcg[filing]);
+
+  // NIIT on min(net investment income, MAGI - threshold)
+  const magi = wages + other + taxableST + taxableLT - capLossDed;
+  const netInv = taxableST + taxableLT;
+  const niitThresh = BRACKETS.niitThreshold[filing];
+  const niit = Math.max(0, Math.min(netInv, magi - niitThresh)) * 0.038;
+
+  const stateWith = (wages + other + taxableST + taxableLT - capLossDed) * stateRate;
+
+  const deltaFedOrd = fedOrdWith - fedOrdBaseline;
+  const deltaState = stateWith - stateBaseline;
+  const taxOnSale = deltaFedOrd + fedLTCG + niit + deltaState;
+  const afterTax = proceeds - taxOnSale;
+  const totalGain = stGains + ltGains;
+  const effRate = totalGain > 0 ? taxOnSale / totalGain : 0;
+
+  // Marginal: top dollar of taxable income with sale → which ordinary/LTCG band
+  let marginalNote = "—";
+  if (proceeds > 0) {
+    if (taxableLT > 0) {
+      // marginal LTCG rate at top
+      const stackTop = ordWithSaleTaxable + taxableLT;
+      let rate = 0;
+      for (const [limit, r] of BRACKETS.ltcg[filing]) { if (stackTop <= limit) { rate = r; break; } rate = r; }
+      const niitMargin = (magi > niitThresh) ? 0.038 : 0;
+      marginalNote = `LTCG ${(rate*100).toFixed(0)}%${niitMargin ? " + 3.8% NIIT" : ""}${stateRate ? " + " + (stateRate*100).toFixed(1) + "% state" : ""}`;
+    } else if (taxableST > 0) {
+      let rate = 0;
+      for (const [limit, r] of BRACKETS.ordinary[filing]) { if (ordWithSaleTaxable <= limit) { rate = r; break; } rate = r; }
+      const niitMargin = (magi > niitThresh) ? 0.038 : 0;
+      marginalNote = `Ord ${(rate*100).toFixed(0)}%${niitMargin ? " + 3.8% NIIT" : ""}${stateRate ? " + " + (stateRate*100).toFixed(1) + "% state" : ""}`;
+    }
+  }
+
+  return {
+    sellPrice, proceeds, perLot,
+    stGains, ltGains, taxableST, taxableLT, capLossDed,
+    fedOrdBaseline, fedOrdWith, deltaFedOrd, fedLTCG, niit, stateBaseline, stateWith, deltaState,
+    taxOnSale, afterTax, effRate, marginalNote,
+  };
+}
+
+// ---------------- Formatting ----------------
+const fmt$ = n => (n < 0 ? "-" : "") + "$" + Math.abs(n).toLocaleString(undefined, { maximumFractionDigits: 0 });
+const fmt$2 = n => (n < 0 ? "-" : "") + "$" + Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtSh = n => (+n || 0).toLocaleString(undefined, { maximumFractionDigits: 3 });
+const fmtPct = n => (n * 100).toFixed(1) + "%";
+
+// ---------------- Rendering ----------------
+function renderInputs() {
+  document.getElementById("filing-status").value = state.filingStatus;
+  document.getElementById("wages").value = state.wages;
+  document.getElementById("other-income").value = state.otherIncome;
+  document.getElementById("std-deduction").value = state.stdDeduction;
+  document.getElementById("state-rate").value = state.stateRate;
+  document.getElementById("sell-date").value = state.sellDate;
+  document.getElementById("sell-price").value = state.sellPrice;
+  document.getElementById("strategy").value = state.strategy;
+  document.getElementById("target-shares").value = state.targetShares;
+  document.getElementById("range-from").value = state.rangeFrom;
+  document.getElementById("range-to").value = state.rangeTo;
+  document.getElementById("sweep-range").value = state.sweepRange;
+  document.getElementById("date-range-row").classList.toggle("hidden", state.strategy !== "date-range");
+}
+
+function renderLots() {
+  const tbody = document.getElementById("lots-tbody");
+  tbody.innerHTML = "";
+  const sellPrice = +state.sellPrice || 0;
+  let totShares = 0, totCost = 0, totVal = 0, totGain = 0, totSell = 0;
+
+  for (const lot of state.lots) {
+    const shares = +lot.shares || 0;
+    const basis = +lot.costBasis || 0;
+    const totalCost = shares * basis;
+    const currentVal = shares * sellPrice;
+    const gain = currentVal - totalCost;
+    const lt = isLongTerm(lot.vestDate, state.sellDate);
+    totShares += shares; totCost += totalCost; totVal += currentVal; totGain += gain;
+    totSell += +lot.sellShares || 0;
+
+    const tr = document.createElement("tr");
+    tr.className = "border-t border-gray-100 hover:bg-gray-50";
+    tr.innerHTML = `
+      <td><input type="date" data-id="${lot.id}" data-field="vestDate" value="${lot.vestDate}" /></td>
+      <td><input type="number" min="0" step="0.001" data-id="${lot.id}" data-field="shares" value="${lot.shares}" class="text-right" /></td>
+      <td><input type="number" min="0" step="0.01" data-id="${lot.id}" data-field="costBasis" value="${lot.costBasis}" class="text-right" /></td>
+      <td class="text-right num">${fmt$(totalCost)}</td>
+      <td class="text-right num">${fmt$(currentVal)}</td>
+      <td class="text-right num ${gain >= 0 ? "text-emerald-700" : "text-rose-700"}">${fmt$(gain)}</td>
+      <td class="text-center">${lt ? '<span class="badge-lt">LT</span>' : '<span class="badge-st">ST</span>'}</td>
+      <td><input type="number" min="0" max="${shares}" step="0.001" data-id="${lot.id}" data-field="sellShares" value="${lot.sellShares || 0}" class="text-right" /></td>
+      <td><button data-id="${lot.id}" data-action="remove" class="text-rose-600 hover:text-rose-800 text-xs">✕</button></td>
+    `;
+    tbody.appendChild(tr);
+  }
+
+  document.getElementById("tot-shares").textContent = fmtSh(totShares);
+  document.getElementById("tot-cost").textContent = fmt$(totCost);
+  document.getElementById("tot-val").textContent = fmt$(totVal);
+  document.getElementById("tot-gain").textContent = fmt$(totGain);
+  document.getElementById("tot-sell-shares").textContent = fmtSh(totSell);
+  document.getElementById("lots-summary").textContent = `${state.lots.length} lot${state.lots.length === 1 ? "" : "s"} · ${fmtSh(totShares)} shares · selling ${fmtSh(totSell)}`;
+}
+
+function renderResults() {
+  const r = compute();
+  document.getElementById("r-proceeds").textContent = fmt$(r.proceeds);
+  document.getElementById("r-proceeds-sub").textContent = r.perLot.length ? `${r.perLot.length} lot${r.perLot.length===1?"":"s"} sold @ ${fmt$2(r.sellPrice)}` : "Nothing selected to sell";
+  document.getElementById("r-tax").textContent = fmt$(r.taxOnSale);
+  document.getElementById("r-tax-sub").textContent = r.marginalNote === "—" ? "" : `marginal: ${r.marginalNote}`;
+  document.getElementById("r-aftertax").textContent = fmt$(r.afterTax);
+  const cb = r.proceeds - r.afterTax;
+  document.getElementById("r-aftertax-sub").textContent = r.proceeds > 0 ? `${fmtPct(r.afterTax / r.proceeds)} of proceeds` : "";
+  document.getElementById("r-effrate").textContent = r.proceeds > 0 ? fmtPct(r.effRate) : "—";
+  document.getElementById("r-effrate-sub").textContent = `gain ${fmt$(r.stGains + r.ltGains)}`;
+
+  document.getElementById("b-stgain").textContent = fmt$(r.stGains);
+  document.getElementById("b-ltgain").textContent = fmt$(r.ltGains);
+  document.getElementById("b-fedord").textContent = fmt$(r.deltaFedOrd);
+  document.getElementById("b-fedltcg").textContent = fmt$(r.fedLTCG);
+  document.getElementById("b-niit").textContent = fmt$(r.niit);
+  document.getElementById("b-state").textContent = fmt$(r.deltaState);
+  document.getElementById("b-total").textContent = fmt$(r.taxOnSale);
+  document.getElementById("b-marginal").textContent = r.marginalNote;
+
+  const lossNotes = document.getElementById("loss-notes");
+  const notes = [];
+  if (r.stGains < 0 || r.ltGains < 0) {
+    if (r.stGains < 0 && r.ltGains > 0) notes.push(`Short-term loss of ${fmt$(-r.stGains)} offsets long-term gain.`);
+    if (r.ltGains < 0 && r.stGains > 0) notes.push(`Long-term loss of ${fmt$(-r.ltGains)} offsets short-term gain.`);
+    if (r.capLossDed > 0) notes.push(`${fmt$(r.capLossDed)} of net capital loss deducted against ordinary income (max $3,000/yr). Remainder of ${fmt$(-(r.stGains+r.ltGains) - r.capLossDed)} carries forward.`);
+  }
+  if (notes.length === 0) lossNotes.innerHTML = '<p class="text-gray-500">No losses in this selection.</p>';
+  else lossNotes.innerHTML = notes.map(n => `<p>• ${n}</p>`).join("");
+}
+
+// ---------------- Chart ----------------
+let chart;
+function renderChart() {
+  const center = +state.sellPrice || 100;
+  const span = state.sweepRange;
+  const min = Math.max(1, center * (1 - span));
+  const max = center * (1 + span);
+  const N = 41;
+  const labels = [], proceedsArr = [], taxArr = [], afterArr = [];
+  for (let i = 0; i < N; i++) {
+    const p = min + (max - min) * (i / (N - 1));
+    const r = compute(p);
+    labels.push(p);
+    proceedsArr.push(r.proceeds);
+    taxArr.push(r.taxOnSale);
+    afterArr.push(r.afterTax);
+  }
+  const ctx = document.getElementById("sweep-chart").getContext("2d");
+  if (chart) chart.destroy();
+  chart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: labels.map(p => "$" + p.toFixed(0)),
+      datasets: [
+        { label: "Gross proceeds", data: proceedsArr, borderColor: "#3b82f6", backgroundColor: "#3b82f622", borderWidth: 2, pointRadius: 0, tension: 0.1 },
+        { label: "Tax on sale", data: taxArr, borderColor: "#e11d48", backgroundColor: "#e11d4822", borderWidth: 2, pointRadius: 0, tension: 0.1 },
+        { label: "After-tax proceeds", data: afterArr, borderColor: "#059669", backgroundColor: "#05966922", borderWidth: 2.5, pointRadius: 0, tension: 0.1 },
+      ],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${fmt$(ctx.parsed.y)}` } },
+        legend: { position: "bottom" },
+      },
+      scales: {
+        x: { title: { display: true, text: "Sell price per share" } },
+        y: { ticks: { callback: v => fmt$(v) } },
+      },
+    },
+  });
+}
+
+function renderAll() {
+  const active = document.activeElement;
+  const inLots = active && active.closest && active.closest("#lots-tbody");
+  const focusId = inLots ? active.dataset.id : null;
+  const focusField = inLots ? active.dataset.field : null;
+  const selStart = inLots && active.selectionStart != null ? active.selectionStart : null;
+  const selEnd = inLots && active.selectionEnd != null ? active.selectionEnd : null;
+
+  renderInputs();
+  renderLots();
+  renderResults();
+  renderChart();
+  save();
+
+  if (focusId && focusField) {
+    const el = document.querySelector(`#lots-tbody [data-id="${focusId}"][data-field="${focusField}"]`);
+    if (el) {
+      el.focus();
+      try { if (selStart != null) el.setSelectionRange(selStart, selEnd); } catch {}
+    }
+  }
+}
+
+// ---------------- Events ----------------
+function bindInput(id, key, parser = v => v) {
+  document.getElementById(id).addEventListener("input", e => {
+    state[key] = parser(e.target.value);
+    renderAll();
+  });
+}
+bindInput("filing-status", "filingStatus");
+bindInput("wages", "wages", v => +v || 0);
+bindInput("other-income", "otherIncome", v => +v || 0);
+bindInput("std-deduction", "stdDeduction", v => +v || 0);
+bindInput("state-rate", "stateRate", v => +v || 0);
+bindInput("sell-date", "sellDate");
+bindInput("sell-price", "sellPrice", v => +v || 0);
+bindInput("strategy", "strategy");
+bindInput("target-shares", "targetShares", v => +v || 0);
+bindInput("range-from", "rangeFrom");
+bindInput("range-to", "rangeTo");
+bindInput("sweep-range", "sweepRange", v => +v);
+
+// Filing status change → suggest std deduction
+document.getElementById("filing-status").addEventListener("change", e => {
+  const suggest = e.target.value === "mfj" ? 30000 : 15000;
+  if (!confirm(`Set standard deduction to ${fmt$(suggest)} for ${e.target.value === "mfj" ? "MFJ" : "single"}?`)) return;
+  state.stdDeduction = suggest;
+  renderAll();
+});
+
+// Lot table delegation
+document.getElementById("lots-tbody").addEventListener("input", e => {
+  const id = e.target.dataset.id, field = e.target.dataset.field;
+  if (!id || !field) return;
+  const lot = state.lots.find(l => l.id === id);
+  if (!lot) return;
+  if (field === "vestDate") lot.vestDate = e.target.value;
+  else lot[field] = +e.target.value || 0;
+  // For non-sell fields, full re-render; for sell field, lighter render is fine but keep simple
+  renderAll();
+});
+document.getElementById("lots-tbody").addEventListener("click", e => {
+  if (e.target.dataset.action === "remove") {
+    state.lots = state.lots.filter(l => l.id !== e.target.dataset.id);
+    renderAll();
+  }
+});
+
+document.getElementById("btn-add-lot").addEventListener("click", () => {
+  state.lots.push({ id: crypto.randomUUID(), vestDate: new Date().toISOString().slice(0,10), shares: 0, costBasis: 0, sellShares: 0 });
+  renderAll();
+});
+
+document.getElementById("btn-toggle-csv").addEventListener("click", () => {
+  document.getElementById("csv-panel").classList.toggle("hidden");
+});
+
+// Quote-aware CSV/TSV tokenizer (handles "$4,485.08" as one field)
+function tokenizeCSV(line) {
+  const out = [];
+  let cur = "", inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQ) {
+      if (ch === '"') {
+        if (line[i+1] === '"') { cur += '"'; i++; }
+        else inQ = false;
+      } else cur += ch;
+    } else {
+      if (ch === '"') inQ = true;
+      else if (ch === ',' || ch === '\t') { out.push(cur.trim()); cur = ""; }
+      else cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+const MONTHS = { jan:1, feb:2, mar:3, apr:4, may:5, jun:6, jul:7, aug:8, sep:9, oct:10, nov:11, dec:12 };
+function parseDate(s) {
+  if (s == null) return null;
+  s = String(s).trim();
+  if (!s) return null;
+  let m;
+  // YYYY-MM-DD
+  if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) {
+    return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
+  }
+  // M/D/YYYY or M/D/YY
+  if ((m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/))) {
+    const y = +m[3] < 100 ? 2000 + +m[3] : +m[3];
+    return `${y}-${m[1].padStart(2,"0")}-${m[2].padStart(2,"0")}`;
+  }
+  // DD-MMM-YYYY (E*Trade) or DD-MMM-YY
+  if ((m = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/))) {
+    const mon = MONTHS[m[2].toLowerCase()];
+    if (!mon) return null;
+    const y = +m[3] < 100 ? 2000 + +m[3] : +m[3];
+    return `${y}-${String(mon).padStart(2,"0")}-${m[1].padStart(2,"0")}`;
+  }
+  // MMM D, YYYY  or  MMM D YYYY
+  if ((m = s.match(/^([A-Za-z]{3})\s+(\d{1,2}),?\s+(\d{4})/))) {
+    const mon = MONTHS[m[1].toLowerCase()];
+    if (!mon) return null;
+    return `${m[3]}-${String(mon).padStart(2,"0")}-${m[2].padStart(2,"0")}`;
+  }
+  return null;
+}
+
+function parseNum(s) {
+  if (s == null) return null;
+  const cleaned = String(s).replace(/[$,\s]/g, "");
+  if (cleaned === "" || cleaned === "-") return null;
+  const n = parseFloat(cleaned);
+  return isFinite(n) ? n : null;
+}
+
+// Tokenize text into rows of cells, skipping a likely header row.
+function tokenizeText(text) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const rows = lines.map(tokenizeCSV);
+  if (rows.length === 0) return [];
+  // Header detection: if first row has NO parseable date in any cell, treat as header
+  const firstHasDate = rows[0].some(t => parseDate(t));
+  return firstHasDate ? rows : rows.slice(1);
+}
+
+// Auto-detect column mapping for a wide CSV.
+// Strategy:
+//   date col = LAST cell in row that parses as a date (vest date comes after grant date)
+//   basis col = first cell after date col containing '$' (currency-formatted)
+//   shares col = cell immediately before basis col (or, if no '$' cell, first numeric after date)
+function autoDetectMapping(rows) {
+  if (rows.length === 0) return null;
+  const row = rows[0];
+  const dateIdxs = [];
+  for (let i = 0; i < row.length; i++) if (parseDate(row[i])) dateIdxs.push(i);
+  if (dateIdxs.length === 0) return null;
+  const dateIdx = dateIdxs[dateIdxs.length - 1];
+
+  // Look for first $-formatted numeric after dateIdx
+  let basisIdx = -1;
+  for (let i = dateIdx + 1; i < row.length; i++) {
+    if (/\$/.test(row[i]) && parseNum(row[i]) != null && parseNum(row[i]) > 0) { basisIdx = i; break; }
+  }
+  let sharesIdx = -1;
+  if (basisIdx > dateIdx + 1) {
+    // The cell just before basisIdx is shares (released qty in E*Trade)
+    for (let i = basisIdx - 1; i > dateIdx; i--) {
+      if (parseNum(row[i]) != null && parseNum(row[i]) > 0) { sharesIdx = i; break; }
+    }
+  }
+  // Fallback when no $-prefixed col: shares = first numeric after date, basis = next numeric
+  if (basisIdx === -1 || sharesIdx === -1) {
+    const nums = [];
+    for (let i = dateIdx + 1; i < row.length; i++) {
+      if (parseNum(row[i]) != null && parseNum(row[i]) > 0) nums.push(i);
+      if (nums.length >= 2) break;
+    }
+    if (nums.length >= 2) { sharesIdx = nums[0]; basisIdx = nums[1]; }
+  }
+  if (sharesIdx === -1 || basisIdx === -1) return null;
+  return { dateIdx, sharesIdx, basisIdx };
+}
+
+function applyMapping(rows, mapping) {
+  const lots = [];
+  let skipped = 0;
+  for (const row of rows) {
+    const date = parseDate(row[mapping.dateIdx]);
+    const shares = parseNum(row[mapping.sharesIdx]);
+    const basis = parseNum(row[mapping.basisIdx]);
+    if (!date || shares == null || basis == null || shares <= 0 || basis <= 0) { skipped++; continue; }
+    lots.push({ id: crypto.randomUUID(), vestDate: date, shares, costBasis: basis, sellShares: 0 });
+  }
+  return { lots, skipped };
+}
+
+// Pending state for the mapping UI
+let pendingRows = null;
+let pendingMapping = null;
+
+function renderMappingPanel(rows, mapping) {
+  const head = document.getElementById("csv-preview-head");
+  const body = document.getElementById("csv-preview-body");
+  const ncols = Math.max(...rows.slice(0, 3).map(r => r.length));
+  head.innerHTML = "";
+  for (let i = 0; i < ncols; i++) {
+    const th = document.createElement("th");
+    th.className = "px-2 py-1 text-left font-medium text-gray-500";
+    th.textContent = "col " + (i + 1);
+    head.appendChild(th);
+  }
+  body.innerHTML = "";
+  for (const row of rows.slice(0, 3)) {
+    const tr = document.createElement("tr");
+    tr.className = "border-t border-gray-100";
+    for (let i = 0; i < ncols; i++) {
+      const td = document.createElement("td");
+      td.className = "px-2 py-1 num";
+      const v = row[i] != null ? row[i] : "";
+      td.textContent = v;
+      if (mapping) {
+        if (i === mapping.dateIdx) td.className += " bg-blue-100 font-semibold";
+        else if (i === mapping.sharesIdx) td.className += " bg-emerald-100 font-semibold";
+        else if (i === mapping.basisIdx) td.className += " bg-amber-100 font-semibold";
+      }
+      tr.appendChild(td);
+    }
+    body.appendChild(tr);
+  }
+  const populate = (sel, selectedIdx) => {
+    sel.innerHTML = "";
+    for (let i = 0; i < ncols; i++) {
+      const opt = document.createElement("option");
+      opt.value = i;
+      const sample = (rows[0][i] != null ? rows[0][i] : "").toString().slice(0, 20);
+      opt.textContent = `col ${i + 1}${sample ? " — " + sample : ""}`;
+      if (i === selectedIdx) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  };
+  populate(document.getElementById("map-date"), mapping ? mapping.dateIdx : -1);
+  populate(document.getElementById("map-shares"), mapping ? mapping.sharesIdx : -1);
+  populate(document.getElementById("map-basis"), mapping ? mapping.basisIdx : -1);
+}
+
+function readMappingFromUI() {
+  return {
+    dateIdx: +document.getElementById("map-date").value,
+    sharesIdx: +document.getElementById("map-shares").value,
+    basisIdx: +document.getElementById("map-basis").value,
+  };
+}
+
+function startCSVImport(replace) {
+  const text = document.getElementById("csv-input").value;
+  const status = document.getElementById("csv-status");
+  status.textContent = "";
+  const rows = tokenizeText(text);
+  if (rows.length === 0) { status.textContent = "No rows found."; return; }
+  const maxCols = Math.max(...rows.map(r => r.length));
+
+  // 3-column simple format: import directly
+  if (maxCols === 3) {
+    const mapping = { dateIdx: 0, sharesIdx: 1, basisIdx: 2 };
+    const { lots, skipped } = applyMapping(rows, mapping);
+    if (lots.length === 0) {
+      // Fall through to mapping UI so user can fix
+    } else {
+      finishImport(lots, skipped, replace);
+      return;
+    }
+  }
+
+  // Wide format: show mapping UI
+  pendingRows = rows;
+  pendingMapping = autoDetectMapping(rows);
+  renderMappingPanel(rows, pendingMapping);
+  document.getElementById("csv-mapping").classList.remove("hidden");
+  document.getElementById("csv-mapping").dataset.replace = replace ? "1" : "";
+  status.textContent = `Tokenized ${rows.length} row${rows.length===1?"":"s"} with up to ${maxCols} columns. Confirm mapping below.`;
+}
+
+function finishImport(lots, skipped, replace) {
+  const status = document.getElementById("csv-status");
+  if (lots.length === 0) { status.textContent = `No valid rows (${skipped} skipped). Check column mapping.`; return; }
+  if (replace) state.lots = lots; else state.lots.push(...lots);
+  document.getElementById("csv-input").value = "";
+  document.getElementById("csv-mapping").classList.add("hidden");
+  pendingRows = null; pendingMapping = null;
+  status.textContent = `${replace ? "Replaced with" : "Added"} ${lots.length} lot${lots.length===1?"":"s"}` + (skipped ? ` (${skipped} skipped)` : "") + ".";
+  renderAll();
+}
+
+document.getElementById("btn-parse-csv").addEventListener("click", () => startCSVImport(false));
+document.getElementById("btn-parse-csv-replace").addEventListener("click", () => startCSVImport(true));
+
+// Mapping panel events
+["map-date","map-shares","map-basis"].forEach(id => {
+  document.getElementById(id).addEventListener("change", () => {
+    if (!pendingRows) return;
+    pendingMapping = readMappingFromUI();
+    renderMappingPanel(pendingRows, pendingMapping);
+  });
+});
+document.getElementById("btn-confirm-mapping").addEventListener("click", () => {
+  if (!pendingRows) return;
+  const mapping = readMappingFromUI();
+  const { lots, skipped } = applyMapping(pendingRows, mapping);
+  finishImport(lots, skipped, false);
+});
+document.getElementById("btn-confirm-mapping-replace").addEventListener("click", () => {
+  if (!pendingRows) return;
+  const mapping = readMappingFromUI();
+  const { lots, skipped } = applyMapping(pendingRows, mapping);
+  finishImport(lots, skipped, true);
+});
+document.getElementById("btn-cancel-mapping").addEventListener("click", () => {
+  pendingRows = null; pendingMapping = null;
+  document.getElementById("csv-mapping").classList.add("hidden");
+  document.getElementById("csv-status").textContent = "Cancelled.";
+});
+
+// Strategy application
+function applyStrategy() {
+  // Reset
+  state.lots.forEach(l => l.sellShares = 0);
+  let target = +state.targetShares || 0;
+  if (state.strategy === "manual") return;
+  if (state.strategy === "date-range") {
+    const from = state.rangeFrom, to = state.rangeTo;
+    for (const lot of state.lots) {
+      if (from && lot.vestDate < from) continue;
+      if (to && lot.vestDate > to) continue;
+      lot.sellShares = +lot.shares || 0;
+    }
+    return;
+  }
+  let ordered = [...state.lots];
+  if (state.strategy === "fifo") ordered.sort((a,b) => a.vestDate.localeCompare(b.vestDate));
+  else if (state.strategy === "lifo") ordered.sort((a,b) => b.vestDate.localeCompare(a.vestDate));
+  else if (state.strategy === "hifo") ordered.sort((a,b) => (+b.costBasis) - (+a.costBasis));
+  else if (state.strategy === "lofo") ordered.sort((a,b) => (+a.costBasis) - (+b.costBasis));
+  else if (state.strategy === "lt-only") {
+    ordered = ordered.filter(l => isLongTerm(l.vestDate, state.sellDate));
+    ordered.sort((a,b) => a.vestDate.localeCompare(b.vestDate));
+  }
+  for (const lot of ordered) {
+    if (target <= 0) break;
+    const take = Math.min(+lot.shares || 0, target);
+    lot.sellShares = take;
+    target -= take;
+  }
+}
+
+document.getElementById("btn-apply").addEventListener("click", () => {
+  applyStrategy();
+  renderAll();
+});
+document.getElementById("btn-sell-all").addEventListener("click", () => {
+  state.lots.forEach(l => l.sellShares = +l.shares || 0);
+  renderAll();
+});
+document.getElementById("btn-sell-none").addEventListener("click", () => {
+  state.lots.forEach(l => l.sellShares = 0);
+  renderAll();
+});
+
+// Demo data
+document.getElementById("btn-demo").addEventListener("click", () => {
+  if (state.lots.length && !confirm("Replace current lots with demo data?")) return;
+  state.lots = [];
+  // Simulate ~3 years of monthly vests at varying prices
+  const start = new Date(2023, 0, 25);
+  const prices = [89, 91, 102, 108, 117, 119, 132, 130, 138, 141, 134, 142,
+                  140, 138, 152, 161, 174, 178, 167, 165, 170, 168, 175, 180,
+                  183, 178, 168, 175, 182, 190, 195, 188, 192, 198, 200, 205];
+  for (let i = 0; i < prices.length; i++) {
+    const d = new Date(start); d.setMonth(d.getMonth() + i);
+    state.lots.push({
+      id: crypto.randomUUID(),
+      vestDate: d.toISOString().slice(0,10),
+      shares: 5 + (i % 4) * 0.3,
+      costBasis: prices[i],
+      sellShares: 0,
+    });
+  }
+  state.wages = 280000;
+  state.sellPrice = 205;
+  state.filingStatus = "mfj";
+  state.stdDeduction = 30000;
+  state.stateRate = 9.3;
+  renderAll();
+});
+
+document.getElementById("btn-clear").addEventListener("click", () => {
+  if (!confirm("Clear all lots and reset?")) return;
+  state.lots = [];
+  state.wages = 0;
+  state.otherIncome = 0;
+  state.sellPrice = 0;
+  state.targetShares = 0;
+  renderAll();
+});
+
+// ---------------- Init ----------------
+load();
+renderAll();
+</script>
+</body>
+</html>
